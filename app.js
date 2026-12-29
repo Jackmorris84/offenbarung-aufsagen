@@ -256,6 +256,7 @@
     sr.onerror = ev => {
       if (ev.error === 'no-speech' || ev.error === 'aborted') return;
       srWill = false;
+      if (HANDY && ev.error !== 'network' && navigator.mediaDevices?.getUserMedia) { fertig(false); return void spracheAbgelehnt(); }
       melde(ev.error === 'network' ? 'Die Spracherkennung braucht Internet. Deine Worte bis hier sind noch da.'
         : `Das Mikrofon ist nicht freigegeben. Falls du es gerade erlaubt hast, tippe nochmal. Sonst: ${TASTATUR}`, true);
       fertig(false);
@@ -270,7 +271,7 @@
     };
     zeigeMikro(true, true); sr.start();
   }
-  $('mikro').onclick = () => {
+  $('mikro').onclick = async () => {
     if (laeuft) {
       $('mikroText').textContent = 'Letzte Wörter kommen noch';
       if (sr && srWill) { srWill = false; sr.stop(); } else diktat?.stop();
@@ -279,8 +280,68 @@
     fest = feld.value.trimEnd(); melde('');
     if (diktat && !diktatGesperrt && !(SR && erkennung === 'browser')) starteDiktat();
     else if (!bereit) melde('Das Mikrofon wird noch vorbereitet. Tippe gleich nochmal.');
-    else if (SR) starteBrowser();
+    else if (SR) {
+      const vorher = erlaubnis;
+      if (HANDY && (erlaubnis === 'prompt' || erlaubnis === 'fehlt') && !await frageMikro()) return $('mikroFrage').scrollIntoView({ block: 'center' });
+      ebenErlaubt = vorher !== 'granted' && erlaubnis === 'granted';
+      if (erlaubnis === 'denied') return $('mikroFrage').scrollIntoView({ block: 'center' });
+      if (!laeuft) starteBrowser();
+    }
     else { melde(`Spracherkennung geht hier nicht. ${TASTATUR}`, true); feld.focus(); }
+  };
+  // ---------- Mikrofon-Erlaubnis (nur Handy-Fassung, in Claude fragt Claude selbst) ----------
+  let erlaubnis = 'unbekannt';   // prompt, granted, denied, fehlt
+  const BLOCKIERT = /iPhone|iPad/i.test(navigator.userAgent)
+    ? 'So schaltest du es frei: Einstellungen des iPhones öffnen, Safari antippen, dann Mikrofon auf „Fragen“ oder „Erlauben“ stellen. Danach die App neu öffnen.'
+    : 'So schaltest du es frei: Tippe oben links neben der Adresse auf das kleine Zeichen, dann auf „Berechtigungen“ oder „Mikrofon“ und erlaube es. Danach die Seite neu laden. '
+      + (MOBIL ? 'Hilft das nicht: Handy-Einstellungen, Apps, Chrome, Berechtigungen, Mikrofon erlauben.' : '');
+  const GESPERRT = /iPhone|iPad/i.test(navigator.userAgent)
+    ? (navigator.standalone ? 'Vom Startbildschirm aus sperrt das iPhone die Spracherkennung manchmal. Öffne den Link direkt in Safari und wähle die Datei dort nochmal aus. ' : 'Schau in den iPhone-Einstellungen unter Allgemein, Tastatur, ob „Diktierfunktion aktivieren“ eingeschaltet ist. ') + 'Oder sag die Verse mit dem Mikrofon deiner Tastatur auf:'
+    : 'Dein Browser lässt das Mitschreiben hier nicht zu. Öffne den Link direkt in Google Chrome. Oder sag die Verse mit dem Mikrofon deiner Tastatur auf:';
+  let ebenErlaubt = false;
+  function zeigeSperre() {
+    $('mikroFrage').hidden = $('tastatur').hidden = false; $('mikroErlauben').hidden = true;
+    $('mikroTitel').textContent = 'Die Spracherkennung ist gesperrt'; $('mikroGrund').textContent = GESPERRT;
+  }
+  $('tastatur').onclick = () => { feld.focus(); melde('Tippe jetzt auf das Mikrofon-Zeichen deiner Tastatur und sprich. Danach auf „Korrigieren“.'); };
+  // Der Browser hat die Spracherkennung abgelehnt: herausfinden, woran es liegt
+  async function spracheAbgelehnt() {
+    if (ebenErlaubt) { ebenErlaubt = false; return melde('Das Mikrofon ist jetzt erlaubt. Tippe nochmal auf „Aufsagen starten“.'); }
+    if (erlaubnis !== 'granted') { if (!await frageMikro()) return; return melde('Das Mikrofon ist jetzt erlaubt. Tippe nochmal auf „Aufsagen starten“.'); }
+    zeigeSperre();
+  }
+  function zeigeErlaubnis(neu) {
+    erlaubnis = neu; $('tastatur').hidden = true;
+    $('mikroTitel').textContent = neu === 'denied' ? 'Das Mikrofon ist blockiert' : neu === 'fehlt' ? 'Kein Mikrofon gefunden' : 'Darf die App dein Mikrofon benutzen?';
+    $('mikroFrage').hidden = !HANDY || !SR || neu === 'granted' || neu === 'unbekannt';
+    $('mikroErlauben').hidden = neu === 'denied';
+    $('mikroGrund').textContent = neu === 'denied' ? BLOCKIERT
+      : neu === 'fehlt' ? 'Schließe eins an und tippe nochmal.'
+      : 'Ohne Mikrofon kann sie nicht hören, was du aufsagst. Tippe auf den Knopf und dann im Fenster des Browsers auf „Erlauben“ oder „Zulassen“.';
+  }
+  async function frageMikro() {
+    try {
+      const strom = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const t of strom.getTracks()) t.stop();
+      merke('mikro', 1); zeigeErlaubnis('granted'); return true;
+    } catch (e) {
+      const p = await navigator.permissions?.query({ name: 'microphone' }).catch(() => null);
+      zeigeErlaubnis(e?.name === 'NotFoundError' ? 'fehlt' : p?.state === 'prompt' ? 'prompt' : 'denied');
+      return false;
+    }
+  }
+  async function pruefeErlaubnis() {
+    if (!HANDY || !SR || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const p = await navigator.permissions.query({ name: 'microphone' });
+      zeigeErlaubnis(p.state); p.onchange = () => zeigeErlaubnis(p.state);
+    } catch { zeigeErlaubnis(lies('mikro', 0) ? 'granted' : 'prompt'); }
+  }
+  $('mikroErlauben').onclick = async () => {
+    melde(''); $('mikroErlauben').disabled = true;
+    const ja = await frageMikro();
+    $('mikroErlauben').disabled = false;
+    if (ja) { melde('Mikrofon ist erlaubt. Du kannst jetzt aufsagen.'); $('mikro').focus(); }
   };
   const zeigeErkennung = () => { $('erkennungFeld').hidden = !(SR && diktat && !diktatGesperrt); };
   $('erkennung').value = erkennung;
@@ -397,6 +458,7 @@
     if (window.claude?.use) claude.use('dictation').then(x => { if (x) richteDiktatEin(x); }).catch(() => {}).finally(() => { bereit = true; });
   };
   window.claude?.hot?.snapshot?.(() => ({ mitschrift: feld.value }));
+  pruefeErlaubnis();
   if (HANDY) navigator.serviceWorker?.register('sw.js').catch(() => {});
   if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data);
 }
